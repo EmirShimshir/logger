@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -11,9 +12,10 @@ import (
 
 func defaultConfig() Config {
 	return Config{
-		messagesChSize: 100,
-		bufferSize:     4096,
-		flushInterval:  100 * time.Millisecond,
+		messagesChannelSize: 100,
+		bufferSize:          4096,
+		flushInterval:       100 * time.Millisecond,
+		errorsChannel:       make(chan error, 1),
 	}
 }
 
@@ -70,13 +72,25 @@ func (m *mockLogger) IsClosed() bool {
 	return m.closed
 }
 
+type errorLogger struct {
+	err error
+}
+
+func (e *errorLogger) Log(msg string) error {
+	return e.err
+}
+
+func (e *errorLogger) Close() error {
+	return nil
+}
+
 func TestSequentialLogger_BatchBySize(t *testing.T) {
 	mock := newMockLogger()
 	cfg := defaultConfig()
 	sl := NewSequentialLogger(mock, cfg)
 
 	// Отправляем batchSize сообщений
-	for i := 0; i < cfg.messagesChSize; i++ {
+	for i := 0; i < cfg.messagesChannelSize; i++ {
 		assert.NoError(t, sl.Log("msg"))
 	}
 
@@ -160,4 +174,28 @@ func TestSequentialLogger_BatchCombineMessages(t *testing.T) {
 	assert.True(t, strings.Contains(got, "msg3"))
 	// сообщения должны быть в одном батче
 	assert.Equal(t, 1, len(mock.Calls()))
+}
+
+func TestSequentialLogger_ErrorPropagation(t *testing.T) {
+	// мок, который всегда возвращает ошибку на Log
+	errWriteFailed := errors.New("write failed")
+	brokenLogger := &errorLogger{
+		err: errWriteFailed,
+	}
+
+	cfg := defaultConfig()
+	sl := NewSequentialLogger(brokenLogger, cfg)
+
+	// отправляем сообщение — оно вызовет flush, который вернёт ошибку
+	assert.NoError(t, sl.Log("will-fail"))
+	sl.Close()
+
+	// ждём ошибку из errorChannel
+	select {
+	case err := <-cfg.errorsChannel:
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), errWriteFailed.Error())
+	case <-time.After(time.Second):
+		t.Fatal("expected error not received from errorsChannel")
+	}
 }

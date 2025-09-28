@@ -3,7 +3,8 @@ package main
 import "time"
 
 type Config struct {
-	messagesChSize int
-	bufferSize     int
-	flushInterval  time.Duration
+	messagesChannelSize int
+	bufferSize          int
+	flushInterval       time.Duration
+	errorsChannel       chan error
 }
